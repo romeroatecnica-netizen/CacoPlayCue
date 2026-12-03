@@ -1,10 +1,14 @@
-import React, {useState} from 'react';
-import {ChevronDown, Info} from 'lucide-react';
+import React from 'react';
+import {ExternalLink, HelpCircle, Info} from 'lucide-react';
+import type {LegalTrustBundle} from '../i18n/legalContent';
 import type {UiDictionary} from '../i18n/translations';
 
-export const SeoEditorialSection: React.FC<{t: UiDictionary}> = ({t}) => {
-  const [openFaq, setOpenFaq] = useState<number | null>(0);
+interface SeoEditorialSectionProps {
+  t: UiDictionary;
+  legal: LegalTrustBundle;
+}
 
+export const SeoEditorialSection: React.FC<SeoEditorialSectionProps> = ({t, legal}) => {
   return (
     <div className="no-print mt-8 space-y-8">
       {/* Editorial How-To & Strategy Guide */}
@@ -33,45 +37,75 @@ export const SeoEditorialSection: React.FC<{t: UiDictionary}> = ({t}) => {
           ))}
         </div>
 
+        {/* Practical Step-by-Step Case Walkthrough */}
+        <div className="mt-8 border-t border-[#E2E8F0] pt-6">
+          <h2 className="text-lg font-bold text-slate-900 md:text-xl">
+            {legal.walkthroughTitle}
+          </h2>
+          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-600">
+            {legal.walkthroughLead}
+          </p>
+
+          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
+            {legal.walkthroughSteps.map((step, idx) => (
+              <article
+                key={idx}
+                className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4"
+              >
+                <h3 className="text-sm font-bold text-slate-900">{step.heading}</h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                  {step.body}
+                </p>
+              </article>
+            ))}
+          </div>
+        </div>
+
+        {/* Discreet, single-line contextual offline tabletop reference */}
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs text-slate-600">
+          <div>
+            <span className="font-semibold text-slate-800">
+              {legal.discreteGearHeading}:
+            </span>{' '}
+            <span>{legal.discreteGearNote}</span>
+          </div>
+          <a
+            href={legal.discreteGearHref}
+            target="_blank"
+            rel="sponsored nofollow noopener"
+            className="inline-flex items-center gap-1 font-semibold text-[#1E40AF] hover:underline whitespace-nowrap shrink-0"
+          >
+            {legal.discreteGearLinkLabel}
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </div>
+
         {/* Transparent Client-Side Notice */}
-        <div className="mt-6 flex items-start gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs leading-relaxed text-slate-600">
+        <div className="mt-4 flex items-start gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs leading-relaxed text-slate-600">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#1E40AF]" />
           <p>{t.transparentNotice}</p>
         </div>
       </section>
 
-      {/* Interactive FAQ */}
+      {/* Fully Visible FAQ in Initial DOM */}
       <section
         id="faq"
         className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-6 md:p-8"
       >
         <h2 className="text-xl font-bold text-slate-900">{t.faqTitle}</h2>
-        <div className="mt-4 divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0]">
-          {t.seo.faqs.map((item, idx) => {
-            const isOpen = openFaq === idx;
-            return (
-              <div key={idx} className="bg-[#FFFFFF]">
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  onClick={() => setOpenFaq(isOpen ? null : idx)}
-                  className="flex w-full items-center justify-between gap-4 px-5 py-4 text-start text-sm font-semibold text-slate-900 transition-colors hover:bg-[#F8FAFC]"
-                >
-                  <span>{item.q}</span>
-                  <ChevronDown
-                    className={`h-4 w-4 shrink-0 text-slate-500 transition-transform duration-150 ${
-                      isOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-                {isOpen && (
-                  <div className="border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5 text-sm leading-relaxed text-slate-600">
-                    {item.a}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+        <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+          {t.seo.faqs.map((item, idx) => (
+            <article
+              key={idx}
+              className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-5"
+            >
+              <h3 className="flex items-start gap-2 text-sm font-bold text-slate-900">
+                <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#1E40AF]" />
+                <span>{item.q}</span>
+              </h3>
+              <p className="mt-2 text-sm leading-relaxed text-slate-600">{item.a}</p>
+            </article>
+          ))}
         </div>
       </section>
     </div>

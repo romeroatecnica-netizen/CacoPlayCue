@@ -15,6 +15,9 @@ export const SUPPORTED_LANGS = [
 
 export type LangCode = (typeof SUPPORTED_LANGS)[number];
 
+export const LEGAL_PAGES = ['about', 'privacy', 'cookies', 'legal', 'contact'] as const;
+export type PageSlug = 'home' | (typeof LEGAL_PAGES)[number];
+
 export interface LanguageOption {
   code: LangCode;
   nativeName: string;
@@ -40,8 +43,21 @@ export function isSupportedLang(value: string | null | undefined): value is Lang
   return (SUPPORTED_LANGS as readonly string[]).includes(value);
 }
 
-export function getCanonicalUrl(lang: LangCode): string {
-  return lang === 'en' ? `${CANONICAL_ORIGIN}/` : `${CANONICAL_ORIGIN}/?lang=${lang}`;
+export function isLegalPage(value: string | null | undefined): value is Exclude<PageSlug, 'home'> {
+  if (!value) return false;
+  return (LEGAL_PAGES as readonly string[]).includes(value);
+}
+
+export function getCanonicalUrl(lang: LangCode, page: PageSlug = 'home'): string {
+  const params = new URLSearchParams();
+  if (lang !== 'en') {
+    params.set('lang', lang);
+  }
+  if (page !== 'home') {
+    params.set('page', page);
+  }
+  const query = params.toString();
+  return query ? `${CANONICAL_ORIGIN}/?${query}` : `${CANONICAL_ORIGIN}/`;
 }
 
 export function detectInitialLang(): LangCode {
@@ -71,6 +87,20 @@ export function detectInitialLang(): LangCode {
   }
 
   return 'en';
+}
+
+export function detectInitialPage(): PageSlug {
+  if (typeof window === 'undefined') return 'home';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawPage = params.get('page')?.toLowerCase();
+    if (isLegalPage(rawPage)) {
+      return rawPage;
+    }
+  } catch {
+    // Ignore URL errors
+  }
+  return 'home';
 }
 
 export interface SeoFaqItem {
@@ -117,28 +147,36 @@ function upsertLink(rel: string, href: string, hreflang?: string): void {
   el.setAttribute('href', href);
 }
 
-export function syncDocumentSeo(lang: LangCode, seo: SeoBundle): void {
+export function syncDocumentSeo(
+  lang: LangCode,
+  seo: SeoBundle,
+  page: PageSlug = 'home',
+  pageTitleOverride?: string,
+  pageDescriptionOverride?: string,
+): void {
   if (typeof document === 'undefined') return;
 
   const option = LANGUAGE_OPTIONS.find((item) => item.code === lang) ?? LANGUAGE_OPTIONS[0];
   document.documentElement.lang = lang;
   document.documentElement.dir = option.dir;
 
-  const canonicalUrl = getCanonicalUrl(lang);
+  const canonicalUrl = getCanonicalUrl(lang, page);
+  const title = pageTitleOverride ? `${pageTitleOverride} — CacoPlayCue` : seo.title;
+  const description = pageDescriptionOverride ?? seo.description;
 
-  document.title = seo.title;
-  upsertMeta('name', 'description', seo.description);
+  document.title = title;
+  upsertMeta('name', 'description', description);
   upsertMeta('property', 'og:url', canonicalUrl);
-  upsertMeta('property', 'og:title', seo.title);
-  upsertMeta('property', 'og:description', seo.description);
-  upsertMeta('name', 'twitter:title', seo.title);
-  upsertMeta('name', 'twitter:description', seo.description);
+  upsertMeta('property', 'og:title', title);
+  upsertMeta('property', 'og:description', description);
+  upsertMeta('name', 'twitter:title', title);
+  upsertMeta('name', 'twitter:description', description);
 
   upsertLink('canonical', canonicalUrl);
   for (const code of SUPPORTED_LANGS) {
-    upsertLink('alternate', getCanonicalUrl(code), code);
+    upsertLink('alternate', getCanonicalUrl(code, page), code);
   }
-  upsertLink('alternate', getCanonicalUrl('en'), 'x-default');
+  upsertLink('alternate', getCanonicalUrl('en', page), 'x-default');
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -152,6 +190,12 @@ export function syncDocumentSeo(lang: LangCode, seo: SeoBundle): void {
         operatingSystem: 'All',
         browserRequirements: 'Requires JavaScript',
         description: seo.description,
+        publisher: {
+          '@type': 'Organization',
+          name: 'Bastelar',
+          url: 'https://bastelar.com',
+          email: 'contacto@bastelar.com',
+        },
         offers: {
           '@type': 'Offer',
           price: '0',
