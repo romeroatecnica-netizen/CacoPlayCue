@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   Check,
   CheckCircle2,
@@ -6,10 +6,12 @@ import {
   Download,
   Globe,
   Printer,
+  Radio,
   RotateCcw,
   Share2,
   Shuffle,
   Upload,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -24,6 +26,7 @@ import {
   type ConsentState,
 } from './components/ConsentBanner';
 import {LegalPages} from './components/LegalPages';
+import {PeerRoomPanel} from './components/PeerRoomPanel';
 import {RoleCards} from './components/RoleCards';
 import {SeoEditorialSection} from './components/SeoEditorialSection';
 import {TurnInterrogation} from './components/TurnInterrogation';
@@ -37,7 +40,9 @@ import {
   type PageSlug,
 } from './config/seo';
 import {getCaseById, MYSTERY_CASES} from './data/cases';
+import {extractRoomCodeFromHash, usePeerRoom} from './hooks/usePeerRoom';
 import {LEGAL_CONTENT} from './i18n/legalContent';
+import {MULTIPLAYER_CONTENT} from './i18n/multiplayerContent';
 import {TRANSLATIONS} from './i18n/translations';
 import {
   assignRolesDeterministically,
@@ -64,6 +69,14 @@ export default function App() {
     [],
   );
 
+  const initialHashRoom = useMemo(
+    () =>
+      typeof window !== 'undefined'
+        ? extractRoomCodeFromHash(window.location.hash)
+        : null,
+    [],
+  );
+
   const [lang, setLang] = useState<LangCode>(() =>
     initialChallenge?.lang && TRANSLATIONS[initialChallenge.lang]
       ? initialChallenge.lang
@@ -72,6 +85,13 @@ export default function App() {
   const [page, setPage] = useState<PageSlug>(() => detectInitialPage());
   const [consent, setConsent] = useState<ConsentState | null>(() => loadConsentState());
   const [consentModalOpen, setConsentModalOpen] = useState<boolean>(false);
+
+  const [playMode, setPlayMode] = useState<'local' | 'online'>(() =>
+    initialHashRoom ? 'online' : 'local',
+  );
+  const [joinCodePrefill, setJoinCodePrefill] = useState<string>(
+    () => initialHashRoom ?? '',
+  );
 
   const [savedState, setSavedState] = useState<SavedGameState>(() => loadSavedState());
 
@@ -112,7 +132,63 @@ export default function App() {
 
   const t = TRANSLATIONS[lang] ?? TRANSLATIONS.en;
   const legalCopy = LEGAL_CONTENT[lang] ?? LEGAL_CONTENT.en;
-  const activeCase = useMemo(() => getCaseById(caseId), [caseId]);
+  const mpCopy = MULTIPLAYER_CONTENT[lang] ?? MULTIPLAYER_CONTENT.en;
+
+  const getDifficulty = useCallback(
+    (id: string) => getCaseById(id).difficulty,
+    [],
+  );
+
+  const handleOnlineRoundResolved = useCallback(
+    (won: boolean, points: number, resolvedCaseId: string) => {
+      const resolvedCase = getCaseById(resolvedCaseId);
+      setSavedState((prev) => {
+        const updatedStreak = won ? prev.currentStreak + 1 : 0;
+        const updatedBest = Math.max(prev.bestStreak, updatedStreak);
+        return {
+          ...prev,
+          currentStreak: updatedStreak,
+          bestStreak: updatedBest,
+          casesSolved: won ? prev.casesSolved + 1 : prev.casesSolved,
+          totalRounds: prev.totalRounds + 1,
+          totalPoints: prev.totalPoints + points,
+          history: [
+            {
+              caseCode: resolvedCase.code,
+              caseId: resolvedCase.id,
+              won,
+              points,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev.history,
+          ].slice(0, 30),
+        };
+      });
+    },
+    [],
+  );
+
+  const handleSoundCue = useCallback(
+    (kind: 'reveal' | 'turn' | 'win' | 'miss' | 'alarm') => {
+      playGameCue(kind, soundEnabled);
+    },
+    [soundEnabled],
+  );
+
+  const peerRoom = usePeerRoom({
+    initialCaseId: caseId,
+    initialDuration: roundDuration,
+    getDifficulty,
+    onRoundResolved: handleOnlineRoundResolved,
+    onSoundCue: handleSoundCue,
+  });
+
+  const isOnlineConnected =
+    playMode === 'online' && peerRoom.status === 'connected' && !!peerRoom.roomState;
+
+  const effectiveCaseId =
+    isOnlineConnected && peerRoom.roomState ? peerRoom.roomState.caseId : caseId;
+  const activeCase = useMemo(() => getCaseById(effectiveCaseId), [effectiveCaseId]);
   const caseCopy = activeCase.copy[lang] ?? activeCase.copy.en;
 
   const assignments = useMemo(
@@ -120,14 +196,23 @@ export default function App() {
     [seed, playerCount, savedState.playerNames],
   );
 
-  // Sync browser back/forward navigation with ?page= and ?lang=
+  // Sync browser back/forward and #room= hash changes
   useEffect(() => {
     const onPopState = () => {
       setPage(detectInitialPage());
       setLang(detectInitialLang());
+      const hashCode = extractRoomCodeFromHash(window.location.hash);
+      if (hashCode) {
+        setPlayMode('online');
+        setJoinCodePrefill(hashCode);
+      }
     };
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('hashchange', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('hashchange', onPopState);
+    };
   }, []);
 
   // Sync SEO meta, hreflang, dir="rtl"|"ltr", and JSON-LD whenever language or page changes
@@ -164,9 +249,9 @@ export default function App() {
     persistSavedState(savedState);
   }, [savedState]);
 
-  // Countdown timer loop
+  // Local countdown timer loop
   useEffect(() => {
-    if (!timerRunning) return;
+    if (!timerRunning || playMode === 'online') return;
     const id = window.setInterval(() => {
       setSecondsRemaining((prev) => {
         if (prev <= 1) {
@@ -178,7 +263,7 @@ export default function App() {
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [timerRunning, soundEnabled]);
+  }, [timerRunning, soundEnabled, playMode]);
 
   const navigateToPage = (nextPage: PageSlug, anchorId?: string) => {
     setPage(nextPage);
@@ -233,22 +318,34 @@ export default function App() {
 
   const handleSelectCase = (nextId: string) => {
     setCaseId(nextId);
-    resetRoundState(roundDuration, generateSeed());
+    if (isOnlineConnected && peerRoom.isHost) {
+      peerRoom.changeOnlineCase(nextId);
+    } else {
+      resetRoundState(roundDuration, generateSeed());
+    }
   };
 
   const handleNextCase = () => {
     const idx = MYSTERY_CASES.findIndex((c) => c.id === activeCase.id);
     const nextCase = MYSTERY_CASES[(idx + 1) % MYSTERY_CASES.length];
     setCaseId(nextCase.id);
-    resetRoundState(roundDuration, generateSeed());
+    if (isOnlineConnected && peerRoom.isHost) {
+      peerRoom.changeOnlineCase(nextCase.id);
+    } else {
+      resetRoundState(roundDuration, generateSeed());
+    }
     if (page !== 'home') {
       navigateToPage('home');
     }
   };
 
   const handleShuffleRoles = () => {
-    resetRoundState(roundDuration, generateSeed());
-    playGameCue('reveal', soundEnabled);
+    if (isOnlineConnected && peerRoom.isHost) {
+      peerRoom.dealOnlineRound(activeCase.id, roundDuration);
+    } else {
+      resetRoundState(roundDuration, generateSeed());
+      playGameCue('reveal', soundEnabled);
+    }
   };
 
   const handlePlayerCountChange = (count: number) => {
@@ -258,8 +355,12 @@ export default function App() {
 
   const handleDurationChange = (dur: RoundDuration) => {
     setRoundDuration(dur);
-    setTimerRunning(false);
-    setSecondsRemaining(dur);
+    if (isOnlineConnected && peerRoom.isHost) {
+      peerRoom.resetOnlineTimer(dur);
+    } else {
+      setTimerRunning(false);
+      setSecondsRemaining(dur);
+    }
   };
 
   const handleToggleReveal = (index: number) => {
@@ -427,6 +528,36 @@ export default function App() {
     {slug: 'legal', label: legalCopy.navLegal},
     {slug: 'contact', label: legalCopy.navContact},
   ];
+
+  const displayPlayerCount =
+    isOnlineConnected && peerRoom.roomState
+      ? peerRoom.roomState.players.length
+      : playerCount;
+
+  const displayDuration =
+    isOnlineConnected && peerRoom.roomState
+      ? peerRoom.roomState.duration
+      : roundDuration;
+
+  const displaySeconds =
+    isOnlineConnected && peerRoom.roomState
+      ? peerRoom.roomState.secondsRemaining
+      : secondsRemaining;
+
+  const displayTimerRunning =
+    isOnlineConnected && peerRoom.roomState
+      ? peerRoom.roomState.timerRunning
+      : timerRunning;
+
+  const displayTurnIndex =
+    isOnlineConnected && peerRoom.roomState
+      ? peerRoom.roomState.activeTurnIndex
+      : activeTurnIndex;
+
+  const displayTurnNames =
+    isOnlineConnected && peerRoom.roomState
+      ? peerRoom.roomState.players.map((p) => p.name)
+      : assignments.map((a) => a.name);
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
@@ -598,12 +729,40 @@ export default function App() {
               </div>
             )}
 
-            {/* Workspace Controls Toolbar */}
+            {/* Workspace Controls Toolbar (Includes Local vs Online PeerJS WebRTC Mode Switch) */}
             <section
               id="play"
               className="no-print mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-4"
             >
               <div className="flex flex-wrap items-center gap-4">
+                {/* Play Mode Selector: Local vs PeerJS Online Room */}
+                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setPlayMode('local')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      playMode === 'local'
+                        ? 'bg-white text-[#1E40AF] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    {mpCopy.modeLocal}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlayMode('online')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      playMode === 'online'
+                        ? 'bg-white text-[#1E40AF] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Radio className="h-3.5 w-3.5" />
+                    {mpCopy.modeOnline}
+                  </button>
+                </div>
+
                 {/* 10-Language Switcher */}
                 <div className="flex items-center gap-2">
                   <Globe className="h-4 w-4 text-slate-500" />
@@ -624,80 +783,88 @@ export default function App() {
                   </select>
                 </div>
 
-                {/* Player Count (3-6) */}
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold text-slate-600">{t.playersLabel}</span>
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-                    {[3, 4, 5, 6].map((num) => (
-                      <button
-                        key={num}
-                        type="button"
-                        onClick={() => handlePlayerCountChange(num)}
-                        className={`font-mono-tabular rounded-md px-2.5 py-1 text-xs font-bold transition-colors ${
-                          playerCount === num
-                            ? 'bg-white text-[#1E40AF] shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {num}
-                      </button>
-                    ))}
+                {/* Player Count (3-6) - shown in Local mode */}
+                {playMode === 'local' && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-600">{t.playersLabel}</span>
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                      {[3, 4, 5, 6].map((num) => (
+                        <button
+                          key={num}
+                          type="button"
+                          onClick={() => handlePlayerCountChange(num)}
+                          className={`font-mono-tabular rounded-md px-2.5 py-1 text-xs font-bold transition-colors ${
+                            playerCount === num
+                              ? 'bg-white text-[#1E40AF] shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {num}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
-                {/* Round Duration (60s, 90s, 120s) */}
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold text-slate-600">{t.timerLabel}</span>
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
-                    {([60, 90, 120] as RoundDuration[]).map((dur) => (
-                      <button
-                        key={dur}
-                        type="button"
-                        onClick={() => handleDurationChange(dur)}
-                        className={`font-mono-tabular rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
-                          roundDuration === dur
-                            ? 'bg-white text-[#1E40AF] shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {dur}s
-                      </button>
-                    ))}
+                {/* Round Duration (60s, 90s, 120s) - Local or Online Host */}
+                {(!isOnlineConnected || peerRoom.isHost) && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-600">{t.timerLabel}</span>
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                      {([60, 90, 120] as RoundDuration[]).map((dur) => (
+                        <button
+                          key={dur}
+                          type="button"
+                          onClick={() => handleDurationChange(dur)}
+                          className={`font-mono-tabular rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
+                            displayDuration === dur
+                              ? 'bg-white text-[#1E40AF] shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {dur}s
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
-                {/* Case Selector */}
-                <div className="flex items-center gap-2">
-                  <label htmlFor="case-select" className="text-xs font-semibold text-slate-600">
-                    {t.caseSelectLabel}
-                  </label>
-                  <select
-                    id="case-select"
-                    value={activeCase.id}
-                    onChange={(e) => handleSelectCase(e.target.value)}
-                    className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-[#1E40AF] focus:outline-none"
-                  >
-                    {MYSTERY_CASES.map((c) => {
-                      const localized = c.copy[lang] ?? c.copy.en;
-                      return (
-                        <option key={c.id} value={c.id}>
-                          {c.code} · {localized.title}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
+                {/* Case Selector - Local or Online Host */}
+                {(!isOnlineConnected || peerRoom.isHost) && (
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="case-select" className="text-xs font-semibold text-slate-600">
+                      {t.caseSelectLabel}
+                    </label>
+                    <select
+                      id="case-select"
+                      value={activeCase.id}
+                      onChange={(e) => handleSelectCase(e.target.value)}
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-[#1E40AF] focus:outline-none"
+                    >
+                      {MYSTERY_CASES.map((c) => {
+                        const localized = c.copy[lang] ?? c.copy.en;
+                        return (
+                          <option key={c.id} value={c.id}>
+                            {c.code} · {localized.title}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleShuffleRoles}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[#1E40AF] hover:text-[#1E40AF] whitespace-nowrap shrink-0"
-                >
-                  <Shuffle className="h-3.5 w-3.5" />
-                  {t.shuffleRoles}
-                </button>
+                {playMode === 'local' && (
+                  <button
+                    type="button"
+                    onClick={handleShuffleRoles}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[#1E40AF] hover:text-[#1E40AF] whitespace-nowrap shrink-0"
+                  >
+                    <Shuffle className="h-3.5 w-3.5" />
+                    {t.shuffleRoles}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSoundEnabled((prev) => !prev)}
@@ -718,8 +885,38 @@ export default function App() {
 
             {/* Main 2-Column Investigation Board */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              {/* Primary Column: Case Briefing, SVG Map, Verdict, Role Cards */}
+              {/* Primary Column: Case Briefing, SVG Map, Online Room or Local Role Cards */}
               <div className="flex flex-col gap-6 lg:col-span-8">
+                {/* Online PeerJS Room Panel (Shown when Online Room tab is active) */}
+                {playMode === 'online' && (
+                  <PeerRoomPanel
+                    lang={lang}
+                    t={t}
+                    mp={mpCopy}
+                    caseCopy={caseCopy}
+                    status={peerRoom.status}
+                    errorCode={peerRoom.errorCode}
+                    isHost={peerRoom.isHost}
+                    myPeerId={peerRoom.myPeerId}
+                    roomState={peerRoom.roomState}
+                    myRole={peerRoom.myRole}
+                    defaultPlayerName={savedState.playerNames[0] || 'Player 1'}
+                    initialJoinCode={joinCodePrefill}
+                    onCreateRoom={(name) => {
+                      handleRenamePlayer(0, name || 'Player 1');
+                      peerRoom.createRoom(name, caseId, roundDuration);
+                    }}
+                    onJoinRoom={(code, name) => {
+                      handleRenamePlayer(0, name || 'Player');
+                      peerRoom.joinRoom(code, name);
+                    }}
+                    onLeaveRoom={peerRoom.leaveRoom}
+                    onDealRound={() => peerRoom.dealOnlineRound(activeCase.id, roundDuration)}
+                    onAccuseSeat={peerRoom.submitOnlineAccusation}
+                    onSendChat={(kind, text) => peerRoom.sendLiveEntry(kind, text)}
+                  />
+                )}
+
                 {/* Case Briefing & Public Clues */}
                 <section
                   id="case-file"
@@ -739,7 +936,7 @@ export default function App() {
                       <span>{difficultyLabel}</span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {t.playersLabel}: {playerCount}
+                        {t.playersLabel}: {displayPlayerCount}
                       </span>
                     </div>
                   </div>
@@ -787,87 +984,103 @@ export default function App() {
                   caseData={activeCase}
                   caseCopy={caseCopy}
                   t={t}
-                  showContradiction={isResolved}
+                  showContradiction={
+                    isOnlineConnected
+                      ? !!peerRoom.roomState?.resolved
+                      : isResolved
+                  }
+                  externalZoneId={
+                    isOnlineConnected ? peerRoom.roomState?.highlightedZoneId : null
+                  }
+                  onZoneSelect={
+                    isOnlineConnected
+                      ? (zoneId, zoneName) =>
+                          peerRoom.pingOnlineZone(zoneId, zoneName, mpCopy.pingZoneNotice)
+                      : undefined
+                  }
                 />
 
-                {/* Resolution / Verdict Panel */}
-                {isResolved && (
-                  <section
-                    className={`rounded-xl border p-5 print-card print-break-inside-avoid ${
-                      didCatchThief
-                        ? 'border-emerald-300 bg-emerald-50/70'
-                        : 'border-amber-300 bg-amber-50/70'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="flex items-start gap-3">
-                        {didCatchThief ? (
-                          <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-[#059669]" />
-                        ) : (
-                          <XCircle className="mt-0.5 h-6 w-6 shrink-0 text-[#D97706]" />
-                        )}
-                        <div>
-                          <h2 className="text-lg font-bold text-slate-900">
-                            {didCatchThief ? t.verdictCaughtTitle : t.verdictEscapedTitle}
-                          </h2>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-700">
-                            <span>
-                              {t.thiefWasLabel}:{' '}
-                              <strong className="text-slate-900">{thiefPlayer?.name}</strong>
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              {t.policeWasLabel}:{' '}
-                              <strong className="text-slate-900">{policePlayer?.name}</strong>
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono-tabular font-bold text-[#1E40AF]">
-                              {t.pointsEarnedLabel}: +{lastPointsEarned}
-                            </span>
+                {/* Local Mode Verdict & Private Pass-and-Play Role Cards */}
+                {playMode === 'local' && (
+                  <>
+                    {isResolved && (
+                      <section
+                        className={`rounded-xl border p-5 print-card print-break-inside-avoid ${
+                          didCatchThief
+                            ? 'border-emerald-300 bg-emerald-50/70'
+                            : 'border-amber-300 bg-amber-50/70'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-4">
+                          <div className="flex items-start gap-3">
+                            {didCatchThief ? (
+                              <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-[#059669]" />
+                            ) : (
+                              <XCircle className="mt-0.5 h-6 w-6 shrink-0 text-[#D97706]" />
+                            )}
+                            <div>
+                              <h2 className="text-lg font-bold text-slate-900">
+                                {didCatchThief ? t.verdictCaughtTitle : t.verdictEscapedTitle}
+                              </h2>
+                              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-700">
+                                <span>
+                                  {t.thiefWasLabel}:{' '}
+                                  <strong className="text-slate-900">{thiefPlayer?.name}</strong>
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  {t.policeWasLabel}:{' '}
+                                  <strong className="text-slate-900">{policePlayer?.name}</strong>
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono-tabular font-bold text-[#1E40AF]">
+                                  {t.pointsEarnedLabel}: +{lastPointsEarned}
+                                </span>
+                              </div>
+                              <p className="mt-2.5 text-sm leading-relaxed text-slate-700">
+                                <strong className="text-slate-900">
+                                  {t.alibiContradictionLabel}:
+                                </strong>{' '}
+                                {caseCopy.contradictionSummary}
+                              </p>
+                            </div>
                           </div>
-                          <p className="mt-2.5 text-sm leading-relaxed text-slate-700">
-                            <strong className="text-slate-900">
-                              {t.alibiContradictionLabel}:
-                            </strong>{' '}
-                            {caseCopy.contradictionSummary}
-                          </p>
+
+                          <div className="no-print flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={handleShuffleRoles}
+                              className="rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                            >
+                              {t.replayCaseButton}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleNextCase}
+                              className="rounded-lg bg-[#1E40AF] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
+                            >
+                              {t.nextCaseButton}
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      </section>
+                    )}
 
-                      <div className="no-print flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={handleShuffleRoles}
-                          className="rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                        >
-                          {t.replayCaseButton}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleNextCase}
-                          className="rounded-lg bg-[#1E40AF] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-900 whitespace-nowrap shrink-0"
-                        >
-                          {t.nextCaseButton}
-                        </button>
-                      </div>
-                    </div>
-                  </section>
+                    <RoleCards
+                      assignments={assignments}
+                      caseCopy={caseCopy}
+                      t={t}
+                      revealedIndex={revealedIndex}
+                      onToggleReveal={handleToggleReveal}
+                      onHideAll={() => setRevealedIndex(null)}
+                      onRenamePlayer={handleRenamePlayer}
+                      pendingAccuseIndex={pendingAccuseIndex}
+                      onSelectAccuse={setPendingAccuseIndex}
+                      onConfirmAccuse={handleConfirmAccuse}
+                      resolvedAccusedIndex={resolvedAccusedIndex}
+                    />
+                  </>
                 )}
-
-                {/* Private Pass-and-Play Role Cards */}
-                <RoleCards
-                  assignments={assignments}
-                  caseCopy={caseCopy}
-                  t={t}
-                  revealedIndex={revealedIndex}
-                  onToggleReveal={handleToggleReveal}
-                  onHideAll={() => setRevealedIndex(null)}
-                  onRenamePlayer={handleRenamePlayer}
-                  pendingAccuseIndex={pendingAccuseIndex}
-                  onSelectAccuse={setPendingAccuseIndex}
-                  onConfirmAccuse={handleConfirmAccuse}
-                  resolvedAccusedIndex={resolvedAccusedIndex}
-                />
 
                 {/* Print-only Suspect Tally Table */}
                 <section className="print-only rounded-xl border border-slate-300 p-4 print-break-inside-avoid">
@@ -883,12 +1096,12 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {assignments.map((p) => (
-                        <tr key={p.index} className="border-b border-slate-200">
+                      {displayTurnNames.map((name, idx) => (
+                        <tr key={idx} className="border-b border-slate-200">
                           <td className="font-mono-tabular py-2 font-semibold">
-                            #{p.index + 1}
+                            #{idx + 1}
                           </td>
-                          <td className="py-2 font-semibold">{p.name}</td>
+                          <td className="py-2 font-semibold">{name}</td>
                           <td className="py-2 text-slate-400">____________________________</td>
                         </tr>
                       ))}
@@ -902,19 +1115,39 @@ export default function App() {
                 <TurnInterrogation
                   caseCopy={caseCopy}
                   t={t}
-                  assignments={assignments}
-                  secondsRemaining={secondsRemaining}
-                  timerRunning={timerRunning}
-                  onStartPause={() => setTimerRunning((prev) => !prev)}
+                  playerNames={displayTurnNames}
+                  secondsRemaining={displaySeconds}
+                  timerRunning={displayTimerRunning}
+                  canControlTimer={!isOnlineConnected || peerRoom.isHost}
+                  onStartPause={() => {
+                    if (isOnlineConnected) {
+                      peerRoom.toggleOnlineTimer();
+                    } else {
+                      setTimerRunning((prev) => !prev);
+                    }
+                  }}
                   onResetTimer={() => {
-                    setTimerRunning(false);
-                    setSecondsRemaining(roundDuration);
+                    if (isOnlineConnected) {
+                      peerRoom.resetOnlineTimer(displayDuration);
+                    } else {
+                      setTimerRunning(false);
+                      setSecondsRemaining(roundDuration);
+                    }
                   }}
-                  activeTurnIndex={activeTurnIndex}
+                  activeTurnIndex={displayTurnIndex}
                   onNextTurn={() => {
-                    setActiveTurnIndex((prev) => (prev + 1) % assignments.length);
-                    playGameCue('turn', soundEnabled);
+                    if (isOnlineConnected) {
+                      peerRoom.nextOnlineTurn();
+                    } else {
+                      setActiveTurnIndex((prev) => (prev + 1) % assignments.length);
+                      playGameCue('turn', soundEnabled);
+                    }
                   }}
+                  onSelectPrompt={
+                    isOnlineConnected
+                      ? (kind, text) => peerRoom.sendLiveEntry(kind, text)
+                      : undefined
+                  }
                   notes={savedState.notes}
                   onChangeNotes={(notes) =>
                     setSavedState((prev) => ({...prev, notes}))

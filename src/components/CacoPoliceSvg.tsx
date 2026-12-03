@@ -8,6 +8,8 @@ interface CacoPoliceSvgProps {
   caseCopy: LocalizedCaseCopy;
   t: UiDictionary;
   showContradiction?: boolean;
+  externalZoneId?: string | null;
+  onZoneSelect?: (zoneId: string, zoneName: string) => void;
 }
 
 export const CacoPoliceSvg: React.FC<CacoPoliceSvgProps> = ({
@@ -15,12 +17,15 @@ export const CacoPoliceSvg: React.FC<CacoPoliceSvgProps> = ({
   caseCopy,
   t,
   showContradiction = false,
+  externalZoneId = null,
+  onZoneSelect,
 }) => {
   const [selectedZoneId, setSelectedZoneId] = useState<string>(caseData.zones[0]?.id ?? '');
 
   const zoneMap = new Map(caseData.zones.map((z) => [z.id, z]));
-  const activeZoneId = zoneMap.has(selectedZoneId)
-    ? selectedZoneId
+  const preferredZone = externalZoneId && zoneMap.has(externalZoneId) ? externalZoneId : selectedZoneId;
+  const activeZoneId = zoneMap.has(preferredZone)
+    ? preferredZone
     : (caseData.zones[0]?.id ?? '');
   const activeZoneCopy = caseCopy.zones[activeZoneId];
   const activeZoneGeo = zoneMap.get(activeZoneId);
@@ -179,7 +184,10 @@ export const CacoPoliceSvg: React.FC<CacoPoliceSvgProps> = ({
             return (
               <g
                 key={zone.id}
-                onClick={() => setSelectedZoneId(zone.id)}
+                onClick={() => {
+                  setSelectedZoneId(zone.id);
+                  onZoneSelect?.(zone.id, copy?.name ?? zone.id);
+                }}
                 className="cursor-pointer"
               >
                 <rect

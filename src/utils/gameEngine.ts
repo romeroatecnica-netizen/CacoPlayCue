@@ -156,7 +156,7 @@ export function assignRolesDeterministically(
   playerCount: number,
   playerNames: string[],
 ): PlayerAssignment[] {
-  const count = Math.min(6, Math.max(3, playerCount));
+  const count = Math.min(6, Math.max(2, playerCount));
   const rng = mulberry32(seed);
 
   const roles: RoleType[] = ['thief', 'police'];
